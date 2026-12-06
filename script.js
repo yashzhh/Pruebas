@@ -1,0 +1,407 @@
+// Inicialización de Firebase
+const firebaseConfig = {
+    apiKey: "AIzaSyBjIhSawNRtFP89wJdyqN2klRUOc1ovSOk",
+    authDomain: "ubicampus-53d05.firebaseapp.com",
+    databaseURL: "https://ubicampus-53d05-default-rtdb.firebaseio.com",
+    projectId: "ubicampus-53d05",
+    storageBucket: "ubicampus-53d05.firebasestorage.app",
+    messagingSenderId: "1080685186655",
+    appId: "1:1080685186655:web:314f1368af0335928895ea",
+    measurementId: "G-ZJR3KCNBQ2"
+};
+
+if (!firebase.apps.length) {
+    firebase.initializeApp(firebaseConfig);
+}
+const db = firebase.database();
+const reportsRef = db.ref('reports');
+
+document.addEventListener('DOMContentLoaded', () => {
+    const loginForm = document.getElementById('login-form');
+    const btnLoginSubmit = document.getElementById('btn-login-submit');
+    const loginContainer = document.getElementById('login-container');
+    const appContainer = document.getElementById('app-container');
+    const loadingOverlay = document.getElementById('loading-overlay');
+    const logoutBtn = document.getElementById('logout-btn');
+    const searchInput = document.getElementById('search-input');
+
+    const modalReport = document.getElementById('modal-report');
+    const modalReportTitle = document.getElementById('modal-report-title');
+    const btnOpenReportFound = document.getElementById('btn-open-report-found');
+    const btnOpenReportLost = document.getElementById('btn-open-report-lost');
+    const closeReportModal = document.getElementById('close-report-modal');
+    const formReportItem = document.getElementById('form-report-item');
+    const itemTypeVal = document.getElementById('item-type-val');
+    const mapPickerBanner = document.getElementById('map-picker-banner');
+    const cancelPickerBtn = document.getElementById('cancel-picker-btn');
+
+    const modalClaim = document.getElementById('modal-claim');
+    const closeClaimModal = document.getElementById('close-claim-modal');
+    const formClaimItem = document.getElementById('form-claim-item');
+    const claimReportId = document.getElementById('claim-report-id');
+    const claimItemName = document.getElementById('claim-item-name');
+    const claimQuestionText = document.getElementById('claim-question-text');
+
+    const filterChips = document.querySelectorAll('.filter-chip');
+    let map = null;
+    let markersMap = new Map();
+    let isPickingLocation = false;
+    let pendingReportData = null;
+    let currentFilter = 'all';
+    let searchQuery = '';
+
+    // Dimensiones virtuales del plano de AutoCAD
+    const bounds = [[0, 0], [1419, 2482]];
+
+    let reports = [];
+    let currentUser = JSON.parse(localStorage.getItem('ubi_session')) || null;
+
+    reportsRef.on('value', (snapshot) => {
+        const data = snapshot.val();
+        reports = [];
+        if (data) {
+            Object.keys(data).forEach(key => {
+                reports.push(data[key]);
+            });
+        }
+        actualizarMapaYContadores();
+    });
+
+    if (currentUser) {
+        cargarPerfilUI(currentUser);
+        loginContainer.classList.add('hidden');
+        appContainer.classList.remove('hidden');
+        initMap();
+    }
+
+    function procesarAcceso() {
+        const nombreVal = (document.getElementById('nombre')?.value || '').trim();
+        const apellidosVal = (document.getElementById('apellidos')?.value || '').trim();
+        const codigoVal = (document.getElementById('codigo')?.value || '').trim();
+
+        if (!nombreVal || !apellidosVal || !codigoVal) {
+            alert("Por favor, completa todos los campos del formulario.");
+            return;
+        }
+
+        currentUser = { nombre: nombreVal, apellidos: apellidosVal, codigo: codigoVal };
+        localStorage.setItem('ubi_session', JSON.stringify(currentUser));
+
+        if (loadingOverlay) loadingOverlay.classList.remove('hidden');
+
+        setTimeout(() => {
+            cargarPerfilUI(currentUser);
+            if (loadingOverlay) loadingOverlay.classList.add('hidden');
+            if (loginContainer) loginContainer.classList.add('hidden');
+            if (appContainer) appContainer.classList.remove('hidden');
+            initMap();
+        }, 800);
+    }
+
+    function cargarPerfilUI(user) {
+        const init1 = user.nombre.charAt(0) || 'U';
+        const init2 = user.apellidos.charAt(0) || 'C';
+
+        document.getElementById('display-name').textContent = `${user.nombre} ${user.apellidos}`;
+        document.getElementById('display-code').textContent = `Cód: ${user.codigo}`;
+        document.getElementById('welcome-message').textContent = `¡Hola, ${user.nombre}!`;
+        document.getElementById('profile-avatar').textContent = (init1 + init2).toUpperCase();
+    }
+
+    if (btnLoginSubmit) btnLoginSubmit.addEventListener('click', procesarAcceso);
+    if (loginForm) {
+        loginForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            procesarAcceso();
+        });
+    }
+
+    if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+            searchQuery = e.target.value.toLowerCase().trim();
+            actualizarMapaYContadores();
+        });
+    }
+
+    function initMap() {
+        if (map) {
+            actualizarMapaYContadores();
+            return;
+        }
+
+        map = L.map('map', {
+            crs: L.CRS.Simple,
+            maxBounds: bounds,
+            maxBoundsViscosity: 0.7,
+            attributionControl: false
+        });
+
+        L.imageOverlay('plano-ucv.jpg', bounds).addTo(map);
+
+        map.on('click', (e) => {
+            if (!isPickingLocation || !pendingReportData) return;
+
+            const reportId = Date.now();
+            const newReport = {
+                id: reportId,
+                ...pendingReportData,
+                lat: Math.round(e.latlng.lat),
+                lng: Math.round(e.latlng.lng),
+                status: 'active',
+                pin: null,
+                claimContact: null,
+                claimAnswer: null,
+                claimUserCode: null,
+                userCode: currentUser.codigo,
+                userName: `${currentUser.nombre} ${currentUser.apellidos}`,
+                date: new Date().toLocaleDateString('es-PE', { hour: '2-digit', minute: '2-digit' })
+            };
+
+            reportsRef.child(reportId).set(newReport);
+
+            desactivarModoPicker();
+            alert('¡Reporte publicado con éxito en la nube!');
+        });
+
+        setTimeout(() => {
+            if (map) {
+                map.invalidateSize();
+                const minZoomCalc = map.getBoundsZoom(bounds, true);
+                map.setMinZoom(minZoomCalc - 1);
+                map.setMaxZoom(minZoomCalc + 4);
+                map.fitBounds(bounds);
+            }
+            actualizarMapaYContadores();
+        }, 300);
+    }
+
+    function actualizarMapaYContadores() {
+        if (!map) return;
+        markersMap.forEach(marker => map.removeLayer(marker));
+        markersMap.clear();
+
+        const activeReports = reports.filter(r => r.status !== 'claimed');
+        let filtered = activeReports;
+
+        if (currentFilter === 'lost' || currentFilter === 'found') {
+            filtered = activeReports.filter(r => r.type === currentFilter && r.status === 'active');
+        } else if (currentFilter === 'verifying') {
+            filtered = activeReports.filter(r => r.status === 'verifying' || r.status === 'approved');
+        }
+
+        if (searchQuery) {
+            filtered = filtered.filter(r =>
+                (r.title || '').toLowerCase().includes(searchQuery) ||
+                (r.location || '').toLowerCase().includes(searchQuery) ||
+                (r.category || '').toLowerCase().includes(searchQuery)
+            );
+        }
+
+        filtered.forEach(item => addMarkerToMap(item));
+
+        const countLostNum = activeReports.filter(r => r.type === 'lost' && r.status === 'active').length;
+        const countFoundNum = activeReports.filter(r => r.type === 'found' && r.status === 'active').length;
+
+        document.getElementById('count-lost').textContent = countLostNum;
+        document.getElementById('count-found').textContent = countFoundNum;
+    }
+
+    function addMarkerToMap(item) {
+        let iconColor = item.type === 'lost' ? '#ef4444' : '#10b981';
+        let statusBadge = item.type === 'lost' ? 'BUSCADO' : 'HALLADO';
+
+        if (item.status === 'verifying' || item.status === 'approved') {
+            iconColor = '#f59e0b';
+            statusBadge = item.status === 'approved' ? 'RECLAMO APROBADO' : 'EN VERIFICACIÓN';
+        }
+
+        const marker = L.marker([item.lat, item.lng], {
+            icon: L.divIcon({
+                className: 'custom-pin',
+                html: `<div class="pin-dot" style="background-color: ${iconColor};"></div>`,
+                iconSize: [22, 22],
+                iconAnchor: [11, 11]
+            })
+        }).addTo(map);
+
+        let actionButtonHTML = '';
+        const isOwner = currentUser && currentUser.codigo === item.userCode;
+        const isClaimer = currentUser && currentUser.codigo === item.claimUserCode;
+
+        if (item.status === 'verifying') {
+            if (isOwner) {
+                actionButtonHTML = `
+                    <div class="popup-box-answer">
+                        <p style="font-size: 11px; font-weight: 700; color: #b45309; margin-bottom:2px;">Respuesta recibida:</p>
+                        <p style="font-size: 13px; color: #0f172a; font-style: italic; margin-bottom:4px;">"${item.claimAnswer}"</p>
+                        <p style="font-size: 11px; color: #64748b;">WhatsApp: ${item.claimContact}</p>
+                    </div>
+                    <button onclick="aprobarReclamo(${item.id})" class="popup-btn success">Aprobar y Generar PIN</button>
+                    <button onclick="rechazarReclamo(${item.id})" class="popup-btn danger">Rechazar</button>
+                `;
+            } else if (isClaimer) {
+                actionButtonHTML = `<p style="font-size:11.5px; color: #d97706; font-weight:600; text-align:center;">Enviaste tu respuesta. Esperando aprobación...</p>`;
+            } else {
+                actionButtonHTML = `<p style="font-size:11.5px; color: #64748b; font-weight:500; text-align:center;">Otro estudiante está reclamando este objeto.</p>`;
+            }
+        } else if (item.status === 'approved') {
+            if (isOwner) {
+                actionButtonHTML = `
+                    <p style="font-size:11.5px; color: #475569; margin-bottom:8px;">Contacta al dueño (${item.claimContact}) y dale su PIN: <b>${item.pin}</b></p>
+                    <button onclick="confirmarEntregaPin(${item.id})" class="popup-btn warning">Finalizar (Ingresar PIN)</button>
+                `;
+            } else if (isClaimer) {
+                actionButtonHTML = `<p style="font-size:11.5px; color: #059669; font-weight:600; text-align:center;">¡Reclamo Aprobado! El publicador te contactará pronto.</p>`;
+            } else {
+                actionButtonHTML = `<p style="font-size:11.5px; color: #64748b; font-weight:500; text-align:center;">Este objeto ya tiene un reclamo aprobado.</p>`;
+            }
+        } else {
+            if (!isOwner) {
+                actionButtonHTML = `
+                    <button onclick="solicitarReclamo(${item.id})" class="popup-btn primary">Solicitar Reclamo</button>`;
+            } else {
+                actionButtonHTML = `<p style="font-size:11px; color: #94a3b8; text-align:center; font-style:italic;">Tú publicaste este reporte.</p>`;
+            }
+        }
+
+        marker.bindPopup(`
+            <div class="popup-card">
+                <span class="popup-badge" style="background-color: ${iconColor};">${statusBadge}</span>
+                <h4 class="popup-title">${item.title}</h4>
+                <p class="popup-loc">${item.location}</p>
+                <p class="popup-author">Por: ${item.userName}</p>
+                ${actionButtonHTML}
+            </div>
+        `);
+        markersMap.set(item.id, marker);
+    }
+
+    window.solicitarReclamo = function(id) {
+        const item = reports.find(r => r.id === id);
+        if (!item) return;
+        claimReportId.value = item.id;
+        claimItemName.textContent = `Objeto: ${item.title}`;
+        claimQuestionText.textContent = item.question;
+        modalClaim.classList.remove('hidden');
+    };
+
+    if (closeClaimModal) closeClaimModal.addEventListener('click', () => modalClaim.classList.add('hidden'));
+
+    if (formClaimItem) {
+        formClaimItem.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const reportId = parseInt(claimReportId.value);
+            const answerVal = document.getElementById('claim-user-answer').value.trim();
+            const contactVal = document.getElementById('claim-user-contact').value.trim();
+
+            reportsRef.child(reportId).update({
+                status: 'verifying',
+                claimAnswer: answerVal,
+                claimContact: contactVal,
+                claimUserCode: currentUser.codigo
+            });
+
+            modalClaim.classList.add('hidden');
+            formClaimItem.reset();
+            alert("Tu respuesta ha sido enviada.\nEl estudiante que encontró el objeto la revisará y te contactará por WhatsApp si es correcta.");
+        });
+    }
+
+    window.aprobarReclamo = function(id) {
+        const pinGenerado = Math.floor(1000 + Math.random() * 9000).toString();
+        const item = reports.find(r => r.id === id);
+
+        reportsRef.child(id).update({
+            status: 'approved',
+            pin: pinGenerado
+        });
+
+        alert(`Reclamo Aprobado.\n\nEl sistema ha generado el PIN: [ ${pinGenerado} ]\n\nContacta al número ${item?.claimContact || ''} indicándole que aprobaste su respuesta y entrégale este PIN para solicitarlo al momento del encuentro físico.`);
+    };
+
+    window.rechazarReclamo = function(id) {
+        reportsRef.child(id).update({
+            status: 'active',
+            claimAnswer: null,
+            claimContact: null,
+            claimUserCode: null
+        });
+
+        alert("Reclamo rechazado. El objeto vuelve a estar activo en el plano.");
+    };
+
+    window.confirmarEntregaPin = function(id) {
+        const item = reports.find(r => r.id === id);
+        if (!item) return;
+
+        const pinIngresado = prompt(`Ingresa el PIN de 4 dígitos proporcionado por el dueño al momento de la entrega:`);
+        if (pinIngresado === null) return;
+
+        if (pinIngresado.trim() === item.pin) {
+            reportsRef.child(id).update({
+                status: 'claimed'
+            });
+            alert("¡ENTREGA CONFIRMADA EXITOSAMENTE!\nEl reporte ha sido retirado.");
+        } else {
+            alert("PIN incorrecto.");
+        }
+    };
+
+    function abrirModalFormulario(tipo) {
+        itemTypeVal.value = tipo;
+        modalReportTitle.textContent = tipo === 'found' ? 'Reportar Objeto Encontrado' : 'Reportar Objeto Perdido';
+        modalReport.classList.remove('hidden');
+    }
+
+    if (btnOpenReportFound) btnOpenReportFound.addEventListener('click', () => abrirModalFormulario('found'));
+    if (btnOpenReportLost) btnOpenReportLost.addEventListener('click', () => abrirModalFormulario('lost'));
+    if (closeReportModal) closeReportModal.addEventListener('click', () => modalReport.classList.add('hidden'));
+
+    if (formReportItem) {
+        formReportItem.addEventListener('submit', (e) => {
+            e.preventDefault();
+            pendingReportData = {
+                title: document.getElementById('item-title').value.trim(),
+                category: document.getElementById('item-category').value,
+                location: document.getElementById('item-location').value.trim(),
+                desc: document.getElementById('item-desc').value.trim(),
+                question: document.getElementById('item-question').value.trim(),
+                type: itemTypeVal.value
+            };
+            modalReport.classList.add('hidden');
+            formReportItem.reset();
+            activarModoPicker();
+        });
+    }
+
+    function activarModoPicker() {
+        isPickingLocation = true;
+        mapPickerBanner.classList.remove('hidden');
+        map.getContainer().style.cursor = 'crosshair';
+    }
+
+    function desactivarModoPicker() {
+        isPickingLocation = false;
+        pendingReportData = null;
+        mapPickerBanner.classList.add('hidden');
+        map.getContainer().style.cursor = '';
+    }
+
+    if (cancelPickerBtn) cancelPickerBtn.addEventListener('click', desactivarModoPicker);
+
+    filterChips.forEach(chip => chip.addEventListener('click', (e) => {
+        filterChips.forEach(c => c.classList.remove('active'));
+        e.currentTarget.classList.add('active');
+        currentFilter = e.currentTarget.getAttribute('data-filter');
+        actualizarMapaYContadores();
+    }));
+
+    if (logoutBtn) {
+        logoutBtn.addEventListener('click', () => {
+            localStorage.removeItem('ubi_session');
+            currentUser = null;
+            appContainer.classList.add('hidden');
+            loginContainer.classList.remove('hidden');
+        });
+    }
+});
